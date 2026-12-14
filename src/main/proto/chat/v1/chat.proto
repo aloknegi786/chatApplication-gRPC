@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package chat.v1;
+
+option java_multiple_files = true;
+option java_package = "com.alok.chat.proto";
+
+service ChatService {
+  rpc Connect(stream ClientEvent) returns (stream ServerEvent);
+}
+
+// client to server
+
+message ClientEvent {
+  oneof event {
+    Hello hello = 1;
+    ListUsers list_users = 2;
+    ChatRequest chat_request = 3;
+    Respond respond = 4;
+    SendMessage send_message = 5;
+    Leave leave = 6;
+  }
+}
+
+message Hello { string username = 1; }
+message ListUsers {}
+message ChatRequest { string to = 1; }
+message Respond { bool accept = 1; }
+message SendMessage { string text = 1; }
+message Leave {}
+
+// server to client
+
+message ServerEvent {
+  oneof event {
+    OnlineUsers online_users = 1;
+    IncomingRequest incoming_request = 2;
+    RequestRejected request_rejected = 3;
+    ChatStarted chat_started = 4;
+    ChatMessage chat_message = 5;
+    PeerLeft peer_left = 6;
+    Notice notice = 7;
+  }
+}
+
+message OnlineUsers { repeated string usernames = 1; }
+message IncomingRequest { string from = 1; }
+message RequestRejected { string peer = 1; string reason = 2; }
+message ChatStarted { string peer = 1; repeated ChatMessage history = 2; }
+message ChatMessage { string sender = 1; string recipient = 2; string text = 3; int64 sent_at_ms = 4; }
+message PeerLeft { string peer = 1; }
+message Notice { string text = 1; }
