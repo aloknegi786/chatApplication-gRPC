@@ -41,3 +41,6 @@ out/
 
 ###  claude
 CLAUDE.md
+
+### macOS ###
+.DS_Store
