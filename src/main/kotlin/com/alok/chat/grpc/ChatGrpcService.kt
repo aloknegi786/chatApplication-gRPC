@@ -30,8 +30,7 @@ class ChatGrpcService(private val chatService: ChatService) :
           val current = session
           if (current == null) {
             session = register(event, outbox)
-          }
-          else {
+          } else {
             dispatch(current, event)
           }
         }
@@ -45,7 +44,7 @@ class ChatGrpcService(private val chatService: ChatService) :
     reader.join()
   }
 
-  private fun register(first: ClientEvent, outbox: SendChannel<ChatEvent>): ChatSession {
+  private suspend fun register(first: ClientEvent, outbox: SendChannel<ChatEvent>): ChatSession {
     val name = first.hello.username.trim()
     if (first.eventCase != EventCase.HELLO || name.isBlank()) {
       throw StatusException(
@@ -61,10 +60,9 @@ class ChatGrpcService(private val chatService: ChatService) :
   private suspend fun dispatch(me: ChatSession, event: ClientEvent) {
     when (event.eventCase) {
       EventCase.LIST_USERS -> chatService.listUsers(me)
-      EventCase.CHAT_REQUEST -> chatService.requestChat(me, event.chatRequest.to.trim())
-      EventCase.RESPOND -> chatService.respond(me, event.respond.accept)
+      EventCase.OPEN_CHAT -> chatService.openChat(me, event.openChat.peer.trim())
       EventCase.SEND_MESSAGE -> chatService.sendMessage(me, event.sendMessage.text)
-      EventCase.LEAVE -> chatService.leave(me)
+      EventCase.CLOSE_CHAT -> chatService.closeChat(me)
       EventCase.HELLO -> me.push(ChatEvent.Notice("you are already connected as ${me.username}"))
       EventCase.EVENT_NOT_SET,
       null -> me.push(ChatEvent.Notice("empty event ignored"))
