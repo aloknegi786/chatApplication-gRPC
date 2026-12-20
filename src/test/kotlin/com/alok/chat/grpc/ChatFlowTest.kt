@@ -3,26 +3,27 @@ package com.alok.chat.grpc
 import com.alok.chat.proto.ChatServiceGrpcKt
 import com.alok.chat.proto.ClientEvent
 import com.alok.chat.proto.ServerEvent
-import com.alok.chat.proto.ServerEvent.EventCase
-import com.alok.chat.proto.chatRequest
 import com.alok.chat.proto.clientEvent
+import com.alok.chat.proto.closeChat
 import com.alok.chat.proto.hello
-import com.alok.chat.proto.leave
 import com.alok.chat.proto.listUsers
-import com.alok.chat.proto.respond
+import com.alok.chat.proto.openChat
 import com.alok.chat.proto.sendMessage
 import com.alok.chat.repository.MessageRepository
+import com.alok.chat.repository.UserRepository
 import io.grpc.ManagedChannel
 import io.grpc.ManagedChannelBuilder
 import io.grpc.Status
 import io.grpc.StatusException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -40,6 +41,7 @@ import org.springframework.boot.test.context.SpringBootTest
 class ChatFlowTest {
 
   @Autowired lateinit var repo: MessageRepository
+  @Autowired lateinit var users: UserRepository
 
   private val channel: ManagedChannel =
     ManagedChannelBuilder.forAddress("localhost", 19092).usePlaintext().build()
@@ -72,21 +74,36 @@ class ChatFlowTest {
       return this
     }
 
-    suspend fun online(): List<String> {
+    /** Everyone else, as name to online. */
+    suspend fun users(): Map<String, Boolean> {
       send(clientEvent { listUsers = listUsers {} })
-      return next().onlineUsers.usernamesList
+      return next().userList.usersList.associate { it.username to it.online }
     }
 
-    fun request(to: String) = send(clientEvent { chatRequest = chatRequest { this.to = to } })
-
-    fun respond(accept: Boolean) = send(clientEvent { respond = respond { this.accept = accept } })
+    /** Opens the chat window and returns the history the server sent back. */
+    suspend fun open(peer: String): List<Pair<String, String>> {
+      send(clientEvent { openChat = openChat { this.peer = peer } })
+      val opened = next().chatOpened
+      assertEquals(peer, opened.peer)
+      return opened.historyList.map { it.sender to it.text }
+    }
 
     fun say(text: String) = send(clientEvent { sendMessage = sendMessage { this.text = text } })
 
-    fun leave() = send(clientEvent { leave = leave {} })
+    fun close() = send(clientEvent { closeChat = closeChat {} })
   }
 
-  @BeforeEach fun clean() = repo.deleteAll()
+  /** `say` is fire-and-forget, so wait until the server has stored [n] messages. */
+  private suspend fun awaitStored(n: Long) =
+    withTimeout(5_000) {
+      while (repo.count() != n) delay(20)
+    }
+
+  @BeforeEach
+  fun clean() {
+    repo.deleteAll()
+    users.deleteAll()
+  }
 
   @AfterEach
   fun tearDown() {
@@ -95,107 +112,106 @@ class ChatFlowTest {
   }
 
   @Test
-  fun `full flow - list, request, accept, chat, persisted history reloaded on next chat`() =
+  fun `message is stored and shown live only when both have the chat open`() = runBlocking {
+    val alice = Client("alice1").connect()
+    val bob = Client("bob1").connect()
+    assertEquals(emptyList(), alice.open("bob1"))
+    assertEquals(emptyList(), bob.open("alice1"))
+
+    alice.say("hi bob")
+    assertEquals("hi bob", bob.next().chatMessage.text)
+    bob.say("hi alice")
+    val reply = alice.next().chatMessage
+    assertEquals("hi alice", reply.text)
+    assertEquals("bob1", reply.sender)
+    assertEquals(2, repo.count())
+  }
+
+  @Test
+  fun `message to a user without the chat open is stored, not pushed, and in history later`() =
     runBlocking {
-      val alice = Client("alice1").connect()
-      val bob = Client("bob1").connect()
-      assertEquals(listOf("bob1"), alice.online())
+      val alice = Client("alice2").connect()
+      val bob = Client("bob2").connect()
+      alice.open("bob2")
+      alice.say("are you there?") // bob is online but has no window open
+      alice.say("hello?")
+      awaitStored(2)
+      assertEquals(
+        listOf("alice2" to "are you there?", "alice2" to "hello?"),
+        bob.open("alice2"), // the very first event bob receives is the history, no live push
+      )
 
-      alice.request("bob1")
-      assertEquals("alice1", bob.next().incomingRequest.from)
-      bob.respond(true)
-      val aliceStart = alice.next().chatStarted
-      val bobStart = bob.next().chatStarted
-      assertEquals("bob1", aliceStart.peer)
-      assertEquals("alice1", bobStart.peer)
-      assertEquals(0, aliceStart.historyCount)
-
-      alice.say("hi bob")
-      assertEquals("hi bob", bob.next().chatMessage.text)
-      bob.say("hi alice")
-      val reply = alice.next().chatMessage
-      assertEquals("hi alice", reply.text)
-      assertEquals("bob1", reply.sender)
-      assertEquals(2, repo.count()) // both lines were stored
-
-      alice.leave()
-      assertEquals("alice1", bob.next().peerLeft.peer)
-
-      // Second chat, started the other way round: both users get the full history.
-      bob.request("alice1")
-      assertEquals("bob1", alice.next().incomingRequest.from)
-      alice.respond(true)
-      val history = bob.next().chatStarted.historyList.map { it.sender to it.text }
-      assertEquals(listOf("alice1" to "hi bob", "bob1" to "hi alice"), history)
-      assertEquals(2, alice.next().chatStarted.historyCount)
+      // A window open on someone else does not count either.
+      val carol = Client("carol2").connect()
+      carol.open("bob2")
+      alice.say("one more")
+      carol.say("hey bob") // proves carol's window is open and bob's still points at alice
+      assertEquals("one more", bob.next().chatMessage.text)
+      awaitStored(4)
     }
 
   @Test
-  fun `reject returns both users to idle and stores nothing`() = runBlocking {
-    val a = Client("alice2").connect()
-    val b = Client("bob2").connect()
-    a.request("bob2")
-    b.next()
-    b.respond(false)
-    val rejected = a.next().requestRejected
-    assertEquals("bob2", rejected.peer)
-    assertEquals("declined", rejected.reason)
-    a.request("bob2") // free to try again
-    assertEquals("alice2", b.next().incomingRequest.from)
-    assertEquals(0, repo.count())
+  fun `closing the chat window stops live delivery`() = runBlocking {
+    val alice = Client("alice3").connect()
+    val bob = Client("bob3").connect()
+    alice.open("bob3")
+    bob.open("alice3")
+    bob.close()
+    alice.say("while you were away")
+    awaitStored(1)
+    assertEquals(listOf("alice3" to "while you were away"), bob.open("alice3"))
   }
 
   @Test
-  fun `busy and offline users are rejected`() = runBlocking {
-    val a = Client("alice3").connect()
-    val b = Client("bob3").connect()
-    val c = Client("carol3").connect()
-    a.request("bob3")
-    b.next() // bob3 now has a pending request
-    c.request("bob3")
-    assertEquals("bob3 is busy", c.next().requestRejected.reason)
-    c.request("nobody")
-    assertEquals("nobody is not online", c.next().requestRejected.reason)
-    c.request("carol3")
-    assertEquals("you cannot chat with yourself", c.next().requestRejected.reason)
+  fun `offline registered user can be messaged and sees it on return`() = runBlocking {
+    val carol = Client("carol4").connect()
+    carol.job.cancel() // carol leaves; she stays registered
+    val alice = Client("alice4").connect()
+    alice.open("carol4")
+    alice.say("see you later")
+    awaitStored(1)
+
+    val back = Client("carol4").connect()
+    assertEquals(listOf("alice4" to "see you later"), back.open("alice4"))
   }
 
   @Test
-  fun `disconnect mid-chat notifies the peer and removes the user from the list`() = runBlocking {
-    val a = Client("alice4").connect()
-    val b = Client("bob4").connect()
-    a.request("bob4")
-    b.next()
-    b.respond(true)
-    a.next()
-    b.next()
-    b.job.cancel() // bob's client dies without saying goodbye
-    assertEquals("bob4", a.next().peerLeft.peer)
-    assertEquals(emptyList(), a.online())
+  fun `list shows all registered users with their online status`() = runBlocking {
+    val alice = Client("alice5").connect()
+    val bob = Client("bob5").connect()
+    val carol = Client("carol5").connect()
+    carol.job.cancel()
+    withTimeout(5_000) {
+      while (alice.users()["carol5"] != false) delay(50)
+    }
+    assertEquals(mapOf("bob5" to true, "carol5" to false), alice.users())
+    assertTrue(bob.users().containsKey("alice5"))
   }
 
   @Test
-  fun `messages outside a chat are refused`() = runBlocking {
-    val a = Client("alice5").connect()
+  fun `unknown users and yourself cannot be chatted with`() = runBlocking {
+    val a = Client("alice6").connect()
+    a.send(clientEvent { openChat = openChat { peer = "nobody" } })
+    assertEquals("user 'nobody' does not exist", a.next().notice.text)
+    a.send(clientEvent { openChat = openChat { peer = "alice6" } })
+    assertEquals("you cannot chat with yourself", a.next().notice.text)
     a.say("hello?")
-    assertEquals(EventCase.NOTICE, a.next().eventCase)
+    assertEquals("open a chat first", a.next().notice.text)
     assertEquals(0, repo.count())
   }
 
   @Test
   fun `duplicate username is rejected and the original user is unaffected`() = runBlocking {
-    val first = Client("alice6").connect()
+    val first = Client("alice7").connect()
 
     val e =
       assertFailsWith<StatusException> {
-        stub.connect(flowOf(clientEvent { hello = hello { username = "alice6" } })).collect {}
+        stub.connect(flowOf(clientEvent { hello = hello { username = "alice7" } })).collect {}
       }
     assertEquals(Status.Code.ALREADY_EXISTS, e.status.code)
 
-    // The original alice6 is still online and still fully working.
-    val bob = Client("bob6").connect()
-    assertEquals(listOf("alice6"), bob.online())
-    first.request("bob6")
-    assertEquals("alice6", bob.next().incomingRequest.from)
+    val bob = Client("bob7").connect()
+    assertEquals(mapOf("alice7" to true), bob.users())
+    assertEquals(mapOf("bob7" to true), first.users())
   }
 }

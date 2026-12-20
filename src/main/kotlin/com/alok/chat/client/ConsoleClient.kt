@@ -5,12 +5,11 @@ import com.alok.chat.proto.ChatServiceGrpcKt
 import com.alok.chat.proto.ClientEvent
 import com.alok.chat.proto.ServerEvent
 import com.alok.chat.proto.ServerEvent.EventCase
-import com.alok.chat.proto.chatRequest
 import com.alok.chat.proto.clientEvent
+import com.alok.chat.proto.closeChat
 import com.alok.chat.proto.hello
-import com.alok.chat.proto.leave
 import com.alok.chat.proto.listUsers
-import com.alok.chat.proto.respond
+import com.alok.chat.proto.openChat
 import com.alok.chat.proto.sendMessage
 import io.grpc.ManagedChannelBuilder
 import io.grpc.StatusException
@@ -41,19 +40,12 @@ fun main(args: Array<String>): Unit = runBlocking {
   }
 }
 
-private enum class State {
-  IDLE,
-  WAITING,
-  PROMPTED,
-  CHATTING,
-}
-
 class ConsoleClient(
   private val me: String,
   private val stub: ChatServiceGrpcKt.ChatServiceCoroutineStub,
 ) {
 
-  @Volatile private var state = State.IDLE
+  /** The user whose chat window is open, or empty when on the menu. */
   @Volatile private var peer = ""
 
   private val outgoing = Channel<ClientEvent>(Channel.UNLIMITED)
@@ -72,6 +64,7 @@ class ConsoleClient(
     }
 
     println("Connecting as '$me'...")
+    printMenu()
     try {
       stub.connect(outgoing.receiveAsFlow()).collect { render(it) }
       println("Disconnected.")
@@ -82,38 +75,16 @@ class ConsoleClient(
 
   private fun handleLine(line: String) {
     if (line.isEmpty()) return
-    when (state) {
-      State.IDLE -> idleCommand(line)
-      State.WAITING ->
-        if (line == "/leave") {
-          outgoing.trySend(clientEvent { leave = leave {} })
-          state = State.IDLE
-          println("Request cancelled.")
-          printMenu()
-        } else println("Waiting for $peer to answer... (/leave to cancel)")
-      State.PROMPTED ->
-        when (line.lowercase()) {
-          "y",
-          "yes" -> outgoing.trySend(clientEvent { respond = respond { accept = true } })
-          "n",
-          "no" -> {
-            outgoing.trySend(clientEvent { respond = respond { accept = false } })
-            state = State.IDLE
-            printMenu()
-          }
-          else -> println("$peer wants to chat. Accept? (y/n)")
-        }
-      State.CHATTING ->
-        if (line == "/leave") {
-          outgoing.trySend(clientEvent { leave = leave {} })
-          state = State.IDLE
-          println("You left the chat.")
-          printMenu()
-        } else outgoing.trySend(clientEvent { sendMessage = sendMessage { text = line } })
+    if (peer.isNotEmpty()) {
+      if (line == "/back") {
+        outgoing.trySend(clientEvent { closeChat = closeChat {} })
+        peer = ""
+        printMenu()
+      } else {
+        outgoing.trySend(clientEvent { sendMessage = sendMessage { text = line } })
+      }
+      return
     }
-  }
-
-  private fun idleCommand(line: String) {
     val parts = line.split(Regex("\\s+"), limit = 2)
     when (parts[0].lowercase()) {
       "1",
@@ -121,14 +92,8 @@ class ConsoleClient(
       "2",
       "chat" -> {
         val target = parts.getOrNull(1)?.trim().orEmpty()
-        if (target.isEmpty()) {
-          println("usage: 2 <username>")
-        } else {
-          state = State.WAITING
-          peer = target
-          outgoing.trySend(clientEvent { chatRequest = chatRequest { to = target } })
-          println("Chat request sent to $target. Waiting for an answer...")
-        }
+        if (target.isEmpty()) println("usage: 2 <username>")
+        else outgoing.trySend(clientEvent { openChat = openChat { this.peer = target } })
       }
       else -> printMenu()
     }
@@ -136,39 +101,23 @@ class ConsoleClient(
 
   private fun render(event: ServerEvent) {
     when (event.eventCase) {
-      EventCase.ONLINE_USERS -> {
-        val users = event.onlineUsers.usernamesList
-        println(
-          if (users.isEmpty()) "No one else is online." else "Online: ${users.joinToString(", ")}",
-        )
+      EventCase.USER_LIST -> {
+        val users = event.userList.usersList
+        if (users.isEmpty()) println("No other users yet.")
+        else
+          users.forEach {
+            println("  ${it.username}  ${if (it.online) "(online)" else "(offline)"}")
+          }
       }
-      EventCase.INCOMING_REQUEST -> {
-        state = State.PROMPTED
-        peer = event.incomingRequest.from
-        println("\n>> ${event.incomingRequest.from} wants to chat with you. Accept? (y/n)")
-      }
-      EventCase.REQUEST_REJECTED -> {
-        state = State.IDLE
-        println(
-          "Chat with ${event.requestRejected.peer} not started: ${event.requestRejected.reason}",
-        )
-        printMenu()
-      }
-      EventCase.CHAT_STARTED -> {
-        state = State.CHATTING
-        peer = event.chatStarted.peer
+      EventCase.CHAT_OPENED -> {
+        peer = event.chatOpened.peer
         println("\n===== Chat with $peer =====")
-        val history = event.chatStarted.historyList
+        val history = event.chatOpened.historyList
         if (history.isEmpty()) println("(no previous messages)")
         else history.forEach { println(format(it)) }
-        println("----- type to send, /leave to end the chat -----")
+        println("----- type to send, /back to close the chat -----")
       }
       EventCase.CHAT_MESSAGE -> println(format(event.chatMessage))
-      EventCase.PEER_LEFT -> {
-        state = State.IDLE
-        println("\n${event.peerLeft.peer} left the chat.")
-        printMenu()
-      }
       EventCase.NOTICE -> println("[server] ${event.notice.text}")
       EventCase.EVENT_NOT_SET,
       null -> {}
@@ -181,5 +130,5 @@ class ConsoleClient(
   }
 
   private fun printMenu() =
-    println("Menu:  1 = list online users   2 <name> = chat with a user   /exit = quit")
+    println("Menu:  1 = list users   2 <name> = open chat with a user   /exit = quit")
 }

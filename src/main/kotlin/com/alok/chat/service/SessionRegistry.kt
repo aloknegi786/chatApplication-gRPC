@@ -1,27 +1,19 @@
 package com.alok.chat.service
 
+import java.util.concurrent.ConcurrentHashMap
 import org.springframework.stereotype.Component
 
+/** The users that are connected right now. */
 @Component
 class SessionRegistry {
-  private val sessions = HashMap<String, ChatSession>()
+  private val sessions = ConcurrentHashMap<String, ChatSession>()
 
-  fun add(session: ChatSession): Boolean =
-    synchronized(this) {
-      if (sessions.containsKey(session.username)) {
-        false
-      } else {
-        sessions[session.username] = session
-        true
-      }
-    }
+  /** Returns false if the username is already connected. */
+  fun add(session: ChatSession): Boolean = sessions.putIfAbsent(session.username, session) == null
 
-  fun find(username: String): ChatSession? = synchronized(this) { sessions[username] }
+  fun find(username: String): ChatSession? = sessions[username]
 
   fun remove(session: ChatSession) {
-    synchronized(this) { sessions.remove(session.username, session) }
+    sessions.remove(session.username, session)
   }
-
-  fun otherUsernames(except: String): List<String> =
-    synchronized(this) { sessions.keys.filter { it != except }.sorted() }
 }
