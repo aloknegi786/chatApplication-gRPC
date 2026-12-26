@@ -1,36 +1,30 @@
 package com.alok.chat.model
 
 import com.alok.chat.proto.ServerEvent
-import com.alok.chat.proto.chatOpened
-import com.alok.chat.proto.notice
+import com.alok.chat.proto.connected
+import com.alok.chat.proto.presenceChanged
 import com.alok.chat.proto.serverEvent
-import com.alok.chat.proto.userList
+import java.time.Instant
 
+/** Something the server pushes to a connected client over its `Connect` stream. */
 sealed interface ChatEvent {
   fun toProto(): ServerEvent
 
-  data class UserList(val users: List<UserStatus>) : ChatEvent {
+  /** Always the first event of a stream. */
+  data class Connected(val sessionId: String) : ChatEvent {
     override fun toProto(): ServerEvent = serverEvent {
-      userList = userList { users.addAll(this@UserList.users.map { it.toProto() }) }
+      connected = connected { sessionId = this@Connected.sessionId }
     }
   }
 
-  data class ChatOpened(val peer: String, val history: List<ChatMessageModel>) : ChatEvent {
+  data class PresenceChanged(val username: String, val online: Boolean, val lastSeen: Instant?) :
+    ChatEvent {
     override fun toProto(): ServerEvent = serverEvent {
-      chatOpened = chatOpened {
-        peer = this@ChatOpened.peer
-        history.addAll(this@ChatOpened.history.map { it.toProto() })
+      presenceChanged = presenceChanged {
+        username = this@PresenceChanged.username
+        online = this@PresenceChanged.online
+        lastSeenMs = this@PresenceChanged.lastSeen?.toEpochMilli() ?: 0
       }
-    }
-  }
-
-  data class Message(val message: ChatMessageModel) : ChatEvent {
-    override fun toProto(): ServerEvent = serverEvent { chatMessage = message.toProto() }
-  }
-
-  data class Notice(val text: String) : ChatEvent {
-    override fun toProto(): ServerEvent = serverEvent {
-      notice = notice { text = this@Notice.text }
     }
   }
 }

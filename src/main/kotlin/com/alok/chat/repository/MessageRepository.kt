@@ -9,7 +9,8 @@ interface MessageRepository : JpaRepository<StoredMessage, Long> {
   @Query(
     """
     select m from StoredMessage m
-    where (m.sender = :a and m.recipient = :b) or (m.sender = :b and m.recipient = :a)
+    where (m.sender.username = :a and m.receiver.username = :b)
+       or (m.sender.username = :b and m.receiver.username = :a)
     order by m.sentAt, m.id
     """,
   )
