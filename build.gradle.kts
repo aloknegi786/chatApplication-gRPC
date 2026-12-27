@@ -41,6 +41,7 @@ dependencies {
   implementation("com.google.protobuf:protobuf-java:$protobufVersion")
   implementation("com.google.protobuf:protobuf-kotlin:$protobufVersion")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
+  implementation("org.jline:jline:3.30.17")
   testImplementation("io.grpc:grpc-testing")
   implementation("org.springframework.boot:spring-boot-starter-data-jpa")
   implementation("org.springframework.boot:spring-boot-starter-flyway")

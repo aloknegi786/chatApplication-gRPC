@@ -5,41 +5,188 @@ package chat.v1;
 option java_multiple_files = true;
 option java_package = "com.alok.chat.proto";
 
-service ChatService {
-  rpc Connect(stream ClientEvent) returns (stream ServerEvent);
+
+service SessionService {
+  rpc Connect(ConnectRequest) returns (stream ServerEvent);
 }
 
-// client to server
+message ConnectRequest { string username = 1; }
 
-message ClientEvent {
-  oneof event {
-    Hello hello = 1;
-    ListUsers list_users = 2;
-    OpenChat open_chat = 3;
-    SendMessage send_message = 4;
-    CloseChat close_chat = 5;
+
+service UserService {
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+}
+
+message UserInfo {
+  string username = 1;
+  bool online = 2;
+  int64 last_seen_ms = 3;
+}
+message ListUsersRequest {}
+message ListUsersResponse { repeated UserInfo users = 1; }
+
+
+service DirectMessageService {
+  rpc SendMessage(SendDirectMessageRequest) returns (DirectMessage);
+  rpc GetHistory(GetDirectHistoryRequest) returns (GetDirectHistoryResponse);
+}
+
+enum MessageStatus {
+  MESSAGE_STATUS_UNSPECIFIED = 0;
+  SAVED = 1;
+  DELIVERED = 2;
+  READ = 3;
+}
+
+message DirectMessage {
+  int64 id = 1;
+  string sender = 2;
+  string receiver = 3;
+  string text = 4;
+  int64 sent_at_ms = 5;
+  MessageStatus status = 6;
+}
+
+message SendDirectMessageRequest {
+  string receiver = 1;
+  string text = 2;
+}
+message GetDirectHistoryRequest {
+  string peer = 1;
+  int64 before_id = 2;
+  int32 limit = 3;
+}
+message GetDirectHistoryResponse {
+  repeated DirectMessage messages = 1;
+  bool has_more = 2;
+}
+
+
+service ReceiptService {
+  rpc AckDelivered(AckDeliveredRequest) returns (AckDeliveredResponse);
+  rpc MarkRead(MarkReadRequest) returns (MarkReadResponse);
+}
+
+message DirectReceipt { repeated int64 message_ids = 1; }
+message RoomReceipt {
+  int64 room_id = 1;
+  int64 up_to_id = 2;
+}
+message ReceiptTarget {
+  oneof target {
+    DirectReceipt direct = 1;
+    RoomReceipt room = 2;
   }
 }
 
-message Hello { string username = 1; }
-message ListUsers {}
-message OpenChat { string peer = 1; }
-message SendMessage { string text = 1; }
-message CloseChat {}
+message AckDeliveredRequest { ReceiptTarget target = 1; }
+message AckDeliveredResponse {}
+message MarkReadRequest { ReceiptTarget target = 1; }
+message MarkReadResponse {}
 
-// server to client
+
+service RoomService {
+  rpc CreateRoom(CreateRoomRequest) returns (Room);
+
+  rpc ListMyRooms(ListMyRoomsRequest) returns (ListMyRoomsResponse);
+
+  rpc AddMember(RoomMemberRequest) returns (Room);
+
+  rpc RemoveMember(RoomMemberRequest) returns (Room);
+
+  rpc LeaveRoom(LeaveRoomRequest) returns (LeaveRoomResponse);
+}
+
+message Room {
+  int64 id = 1;
+  string name = 2;
+  string admin = 3;
+  repeated string members = 4;
+}
+
+message CreateRoomRequest {
+  string name = 1;
+  repeated string members = 2;
+}
+message ListMyRoomsRequest {}
+message ListMyRoomsResponse { repeated Room rooms = 1; }
+message RoomMemberRequest {
+  int64 room_id = 1;
+  string username = 2;
+}
+message LeaveRoomRequest { int64 room_id = 1; }
+message LeaveRoomResponse {}
+
+
+service RoomMessageService {
+  rpc SendMessage(SendRoomMessageRequest) returns (RoomMessage);
+  rpc GetHistory(GetRoomHistoryRequest) returns (GetRoomHistoryResponse);
+}
+
+
+message RoomMessage {
+  int64 id = 1;
+  int64 room_id = 2;
+  string sender = 3;
+  string text = 4;
+  int64 sent_at_ms = 5;
+  MessageStatus status = 6;
+}
+
+message SendRoomMessageRequest {
+  int64 room_id = 1;
+  string text = 2;
+}
+message GetRoomHistoryRequest {
+  int64 room_id = 1;
+  int64 before_id = 2;
+  int32 limit = 3;
+}
+message GetRoomHistoryResponse {
+  repeated RoomMessage messages = 1;
+  bool has_more = 2;
+}
 
 message ServerEvent {
   oneof event {
-    UserList user_list = 1;
-    ChatOpened chat_opened = 2;
-    ChatMessage chat_message = 3;
-    Notice notice = 4;
+    Connected connected = 1;
+    DirectMessage direct_message = 2;
+    RoomMessage room_message = 3;
+    MessageStatusChanged message_status_changed = 4;
+    RoomReceiptUpdated room_receipt_updated = 5;
+    AddedToRoom added_to_room = 7;
+    RemovedFromRoom removed_from_room = 8;
+    RoomMembersChanged room_members_changed = 9;
   }
+  reserved 6; // was presence_changed: presence is read with ListUsers, not pushed
 }
 
-message UserInfo { string username = 1; bool online = 2; }
-message UserList { repeated UserInfo users = 1; }
-message ChatOpened { string peer = 1; repeated ChatMessage history = 2; }
-message ChatMessage { string sender = 1; string recipient = 2; string text = 3; int64 sent_at_ms = 4; }
-message Notice { string text = 1; }
+message Connected { string session_id = 1; }
+
+message MessageStatusChanged {
+  int64 message_id = 1;
+  MessageStatus status = 2;
+}
+
+message RoomReceiptUpdated {
+  int64 room_id = 1;
+  int64 delivered_up_to = 2;
+  int64 read_up_to = 3;
+}
+
+message AddedToRoom { Room room = 1; }
+message RemovedFromRoom { int64 room_id = 1; }
+
+// Sent to the members who remain, so they can update their member list. Meant to be shown as a
+// notice, not as a chat message.
+message RoomMembersChanged {
+  enum Change {
+    CHANGE_UNSPECIFIED = 0;
+    JOINED = 1;
+    LEFT = 2;
+    REMOVED = 3;
+  }
+  Room room = 1;  // the room as it is now
+  string username = 2;
+  Change change = 3;
+}

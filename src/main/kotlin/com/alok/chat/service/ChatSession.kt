@@ -1,11 +1,22 @@
 package com.alok.chat.service
 
 import com.alok.chat.model.ChatEvent
+import java.time.Instant
 import kotlinx.coroutines.channels.SendChannel
 
-class ChatSession(val username: String, private val outbox: SendChannel<ChatEvent>) {
-  /** The user whose chat window this user currently has open, if any. */
-  @Volatile var openWith: String? = null
+class ChatSession(
+  val id: String,
+  val userId: Long,
+  val username: String,
+  private val outbox: SendChannel<ChatEvent>,
+) {
+  @Volatile
+  var lastActivity: Instant = Instant.now()
+    private set
+
+  fun touch() {
+    lastActivity = Instant.now()
+  }
 
   fun push(event: ChatEvent) {
     outbox.trySend(event)

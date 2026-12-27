@@ -1,36 +1,81 @@
 package com.alok.chat.model
 
+import com.alok.chat.proto.RoomMembersChanged.Change
 import com.alok.chat.proto.ServerEvent
-import com.alok.chat.proto.chatOpened
-import com.alok.chat.proto.notice
+import com.alok.chat.proto.addedToRoom
+import com.alok.chat.proto.connected
+import com.alok.chat.proto.messageStatusChanged
+import com.alok.chat.proto.removedFromRoom
+import com.alok.chat.proto.roomMembersChanged
+import com.alok.chat.proto.roomReceiptUpdated
 import com.alok.chat.proto.serverEvent
-import com.alok.chat.proto.userList
 
 sealed interface ChatEvent {
   fun toProto(): ServerEvent
 
-  data class UserList(val users: List<UserStatus>) : ChatEvent {
+  data class Connected(val sessionId: String) : ChatEvent {
     override fun toProto(): ServerEvent = serverEvent {
-      userList = userList { users.addAll(this@UserList.users.map { it.toProto() }) }
+      connected = connected { sessionId = this@Connected.sessionId }
     }
   }
 
-  data class ChatOpened(val peer: String, val history: List<ChatMessageModel>) : ChatEvent {
+  data class DirectMessageReceived(val message: DirectMessageModel) : ChatEvent {
+    override fun toProto(): ServerEvent = serverEvent { directMessage = message.toProto() }
+  }
+
+  data class MessageStatusChanged(val messageId: Long, val status: DeliveryStatus) : ChatEvent {
     override fun toProto(): ServerEvent = serverEvent {
-      chatOpened = chatOpened {
-        peer = this@ChatOpened.peer
-        history.addAll(this@ChatOpened.history.map { it.toProto() })
+      messageStatusChanged = messageStatusChanged {
+        messageId = this@MessageStatusChanged.messageId
+        status = this@MessageStatusChanged.status.toProto()
       }
     }
   }
 
-  data class Message(val message: ChatMessageModel) : ChatEvent {
-    override fun toProto(): ServerEvent = serverEvent { chatMessage = message.toProto() }
+  data class AddedToRoom(val room: RoomModel) : ChatEvent {
+    override fun toProto(): ServerEvent = serverEvent {
+      addedToRoom = addedToRoom { room = this@AddedToRoom.room.toProto() }
+    }
   }
 
-  data class Notice(val text: String) : ChatEvent {
+  data class RemovedFromRoom(val roomId: Long) : ChatEvent {
     override fun toProto(): ServerEvent = serverEvent {
-      notice = notice { text = this@Notice.text }
+      removedFromRoom = removedFromRoom { roomId = this@RemovedFromRoom.roomId }
+    }
+  }
+
+  enum class MemberChange(val proto: Change) {
+    JOINED(Change.JOINED),
+    LEFT(Change.LEFT),
+    REMOVED(Change.REMOVED),
+  }
+
+  data class RoomMembersChanged(
+    val room: RoomModel,
+    val username: String,
+    val change: MemberChange,
+  ) : ChatEvent {
+    override fun toProto(): ServerEvent = serverEvent {
+      roomMembersChanged = roomMembersChanged {
+        room = this@RoomMembersChanged.room.toProto()
+        username = this@RoomMembersChanged.username
+        change = this@RoomMembersChanged.change.proto
+      }
+    }
+  }
+
+  data class RoomMessageReceived(val message: RoomMessageModel) : ChatEvent {
+    override fun toProto(): ServerEvent = serverEvent { roomMessage = message.toProto() }
+  }
+
+  data class RoomReceiptUpdated(val roomId: Long, val deliveredUpTo: Long, val readUpTo: Long) :
+    ChatEvent {
+    override fun toProto(): ServerEvent = serverEvent {
+      roomReceiptUpdated = roomReceiptUpdated {
+        roomId = this@RoomReceiptUpdated.roomId
+        deliveredUpTo = this@RoomReceiptUpdated.deliveredUpTo
+        readUpTo = this@RoomReceiptUpdated.readUpTo
+      }
     }
   }
 }
