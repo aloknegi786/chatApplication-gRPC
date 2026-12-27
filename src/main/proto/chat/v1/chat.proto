@@ -154,10 +154,11 @@ message ServerEvent {
     RoomMessage room_message = 3;
     MessageStatusChanged message_status_changed = 4;
     RoomReceiptUpdated room_receipt_updated = 5;
-    PresenceChanged presence_changed = 6;
     AddedToRoom added_to_room = 7;
     RemovedFromRoom removed_from_room = 8;
+    RoomMembersChanged room_members_changed = 9;
   }
+  reserved 6; // was presence_changed: presence is read with ListUsers, not pushed
 }
 
 message Connected { string session_id = 1; }
@@ -173,11 +174,19 @@ message RoomReceiptUpdated {
   int64 read_up_to = 3;
 }
 
-message PresenceChanged {
-  string username = 1;
-  bool online = 2;
-  int64 last_seen_ms = 3;
-}
-
 message AddedToRoom { Room room = 1; }
 message RemovedFromRoom { int64 room_id = 1; }
+
+// Sent to the members who remain, so they can update their member list. Meant to be shown as a
+// notice, not as a chat message.
+message RoomMembersChanged {
+  enum Change {
+    CHANGE_UNSPECIFIED = 0;
+    JOINED = 1;
+    LEFT = 2;
+    REMOVED = 3;
+  }
+  Room room = 1;  // the room as it is now
+  string username = 2;
+  Change change = 3;
+}
